@@ -1,0 +1,39 @@
+# CenimaX: based on NuvioMobile (GPL-3.0) https://github.com/NuvioMedia/NuvioMobile
+name: Build CenimaX APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get Nuvio source
+        run: |
+          git init -q .
+          git fetch -q --depth 1 https://github.com/NuvioMedia/NuvioMobile.git 333093ab112a1663b9f27f40d461ab78e023ff0e
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Rename to CenimaX
+        run: |
+          sed -i 's/Nuvio Debug/CenimaX/' androidApp/src/debug/res/values/strings.xml
+          sed -i 's/com\.nuviodebug\.com/com.cenimax.app/g' androidApp/build.gradle.kts
+          grep -q CenimaX androidApp/src/debug/res/values/strings.xml
+          grep -q com.cenimax.app androidApp/build.gradle.kts
+          touch local.properties
+
+      - name: Build APK
+        run: ./gradlew :androidApp:assembleFullDebug -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CenimaX-apk
+          path: androidApp/build/outputs/apk/full/debug/*.apk
+          if-no-files-found: error
