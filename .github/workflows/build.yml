@@ -11,16 +11,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check signing secrets
-        env:
-          KEY: ${{ secrets.KEYSTORE }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          test -n "$KEY" || { echo "KEYSTORE secret is missing"; exit 1; }
-          test -n "$KS_PASS" || { echo "KEYSTORE_PASSWORD secret is missing"; exit 1; }
-          echo "$KEY" | base64 -d > "$RUNNER_TEMP/cenimax.jks"
-          keytool -list -keystore "$RUNNER_TEMP/cenimax.jks" -storepass "$KS_PASS" -alias cenimax
-
       - name: Get Nuvio source
         run: |
           git init -q .
@@ -40,48 +30,28 @@ jobs:
           sed -i 's/com\.nuviodebug\.com/com.cenimax.app/g' androidApp/build.gradle.kts
           grep -q CenimaX androidApp/src/debug/res/values/strings.xml
           grep -q com.cenimax.app androidApp/build.gradle.kts
+          sed -i "s#NuvioMedia/NuvioMobile/\${releasePath#${GITHUB_REPOSITORY}/\${releasePath#" composeApp/src/commonMain/kotlin/com/nuvio/app/features/updater/AppUpdaterRepository.kt
+          grep -q "repos/${GITHUB_REPOSITORY}/" composeApp/src/commonMain/kotlin/com/nuvio/app/features/updater/AppUpdaterRepository.kt
+          sed -i "s/^CURRENT_PROJECT_VERSION=.*/CURRENT_PROJECT_VERSION=$((1000 + GITHUB_RUN_NUMBER))/" iosApp/Configuration/Version.xcconfig
+          U=composeApp/src/commonMain/kotlin/com/nuvio/app/features/updater/AppUpdater.kt
+          sed -i 's/if (!AppUpdaterPlatform\.isDebugBuild) {/if (true) {/; s/ || AppUpdaterPlatform\.isDebugBuild$//' $U
+          if grep -qE 'if \(!AppUpdaterPlatform\.isDebugBuild\)|\|\| AppUpdaterPlatform\.isDebugBuild' $U; then exit 1; fi
           touch local.properties
 
-      - name: Set version
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          F=iosApp/Configuration/Version.xcconfig
-          sed -i "s/^MARKETING_VERSION.*/MARKETING_VERSION=2.0.$GITHUB_RUN_NUMBER/" $F
-          sed -i "s/^CURRENT_PROJECT_VERSION.*/CURRENT_PROJECT_VERSION=$((10000 + GITHUB_RUN_NUMBER))/" $F
-          cat $F
-          grep -q "=2.0.$GITHUB_RUN_NUMBER$" $F || { echo "Version not set"; exit 1; }
-
-      - name: Point update popup to CenimaX
-        run: |
-          FILES=$(find composeApp/src androidApp/src -name '*Updater*.kt')
-          test -n "$FILES" || { echo "Updater files not found"; grep -rn "NuvioMobile" composeApp/src --include='*.kt' | head -40; exit 1; }
-          echo "$FILES"
-          sed -i 's#NuvioMedia/NuvioMobile#${{ github.repository }}#g; s#"NuvioMedia"#"${{ github.repository_owner }}"#g; s#"NuvioMobile"#"${{ github.event.repository.name }}"#g' $FILES
-          grep -n "${{ github.repository_owner }}" $FILES || { echo "Update source not changed"; grep -niE 'github|owner|repo' $FILES; exit 1; }
+          test -n "$KEYSTORE_BASE64"
+          mkdir -p ~/.android
+          echo "$KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
 
       - name: Build APK
-        run: ./gradlew :androidApp:assembleFullDebug -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore --stacktrace
-
-      - name: Sign APK
-        env:
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          SIGNER=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner
-          for APK in androidApp/build/outputs/apk/full/debug/*.apk; do
-            "$SIGNER" sign --ks "$RUNNER_TEMP/cenimax.jks" --ks-key-alias cenimax --ks-pass env:KS_PASS --key-pass env:KS_PASS "$APK"
-            "$SIGNER" verify "$APK"
-            echo "Signed $APK"
-          done
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: CenimaX-apk
-          path: androidApp/build/outputs/apk/full/debug/*.apk
-          if-no-files-found: error
+        run: ./gradlew :androidApp:assembleFullDebug -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore -Pnuvio.app.versionName=2.0.${{ github.run_number }} --stacktrace
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "2.0.$GITHUB_RUN_NUMBER" androidApp/build/outputs/apk/full/debug/*.apk \
-            --repo "$GITHUB_REPOSITORY" --title "CenimaX 2.0.$GITHUB_RUN_NUMBER" \
-            --notes "CenimaX 2.0.$GITHUB_RUN_NUMBER. Based on NuvioMobile (GPL-3.0): https://github.com/NuvioMedia/NuvioMobile" --latest
+          gh release create "2.0.${{ github.run_number }}" androidApp/build/outputs/apk/full/debug/*.apk \
+            --repo "$GITHUB_REPOSITORY" --title "CenimaX 2.0.${{ github.run_number }}" --notes "New CenimaX update" --latest
