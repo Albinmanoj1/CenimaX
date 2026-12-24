@@ -93,6 +93,19 @@ jobs:
           sed -i 's#val storedUrls = dedupeManifestUrls(AddonStorage.loadInstalledAddonUrls(currentProfileId))#val storedUrls = dedupeManifestUrls(AddonStorage.loadInstalledAddonUrls(currentProfileId)).ifEmpty { listOf("https://v3-cinemeta.strem.io/manifest.json", "https://caching.stremio.net/publicdomainmovies.now.sh/manifest.json", "https://watchhub.strem.io/manifest.json") }#' $F
           grep -q publicdomainmovies $F
 
+      - name: Settings footer
+        run: |
+          sed -i 's#\(<string name="compose_about_made_with">\)[^<]*\(</string>\)#\1Made with ❤️ by ALBIN\\nBased on Nuvio by Tapframe and friends\2#' composeApp/src/commonMain/composeResources/values*/strings.xml
+          python3 - <<'PY'
+          import re
+          p = "composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/AboutSettingsPage.kt"
+          s = open(p).read()
+          s, n = re.subn(r"MemberBrandWordmark\(\s*height = [^\n]*\n\s*(modifier = Modifier\.align\(Alignment\.CenterHorizontally\)),\s*\)",
+                         r'Text(text = "CenimaX", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface, \1)', s)
+          assert n == 1
+          open(p, "w").write(s)
+          PY
+
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
