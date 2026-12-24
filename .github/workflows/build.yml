@@ -38,6 +38,61 @@ jobs:
           if grep -qE 'if \(!AppUpdaterPlatform\.isDebugBuild\)|\|\| AppUpdaterPlatform\.isDebugBuild' $U; then exit 1; fi
           touch local.properties
 
+      - name: CenimaX splash animation
+        run: |
+          cat > composeApp/src/commonMain/kotlin/com/nuvio/app/LaunchAnimation.kt <<'KOTLIN'
+          package com.nuvio.app
+
+          import androidx.compose.animation.core.Animatable
+          import androidx.compose.animation.core.tween
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberUpdatedState
+          import androidx.compose.runtime.staticCompositionLocalOf
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.graphicsLayer
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.sp
+          import com.nuvio.app.features.settings.AppIconOption
+          import kotlinx.coroutines.delay
+
+          internal val LocalLaunchAnimationLoading = staticCompositionLocalOf<((Boolean) -> Unit)?> { null }
+
+          internal val LocalLaunchIcon = staticCompositionLocalOf { AppIconOption.ORIGINAL }
+
+          @Composable
+          internal fun LaunchAnimation(onFinished: () -> Unit) {
+              val currentOnFinished by rememberUpdatedState(onFinished)
+              val progress = remember { Animatable(0f) }
+              LaunchedEffect(Unit) {
+                  progress.animateTo(1f, tween(1200))
+                  delay(600)
+                  currentOnFinished()
+              }
+              Text(
+                  text = "CenimaX",
+                  color = Color(0xFFE50914),
+                  fontSize = 52.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  modifier = Modifier.graphicsLayer {
+                      alpha = progress.value
+                      scaleX = 0.8f + 0.2f * progress.value
+                      scaleY = 0.8f + 0.2f * progress.value
+                  },
+              )
+          }
+          KOTLIN
+
+      - name: Default addons
+        run: |
+          F=composeApp/src/commonMain/kotlin/com/nuvio/app/features/addons/AddonRepository.kt
+          sed -i 's#val storedUrls = dedupeManifestUrls(AddonStorage.loadInstalledAddonUrls(currentProfileId))#val storedUrls = dedupeManifestUrls(AddonStorage.loadInstalledAddonUrls(currentProfileId)).ifEmpty { listOf("https://v3-cinemeta.strem.io/manifest.json", "https://caching.stremio.net/publicdomainmovies.now.sh/manifest.json", "https://watchhub.strem.io/manifest.json") }#' $F
+          grep -q publicdomainmovies $F
+
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
