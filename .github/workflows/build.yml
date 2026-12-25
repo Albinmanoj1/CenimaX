@@ -106,6 +106,199 @@ jobs:
           open(p, "w").write(s)
           PY
 
+      - name: Add Cast button
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def edit(path, old, new):
+              f = Path(path)
+              s = f.read_text()
+              assert s.count(old) == 1, f"{path}: not found once: {old}"
+              f.write_text(s.replace(old, new))
+
+          common = "composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/"
+          droid = "composeApp/src/androidMain/kotlin/com/nuvio/app/"
+
+          Path(common + "CastBridge.kt").write_text("""package com.nuvio.app.features.player
+
+          internal object CastBridge {
+              var cast: ((url: String, title: String, positionMs: Long, hasHeaders: Boolean, onStarted: () -> Unit) -> Unit)? = null
+          }
+          """)
+
+          Path(droid + "CenimaCast.kt").write_text("""package com.nuvio.app
+
+          import android.app.Activity
+          import android.content.Context
+          import android.view.ContextThemeWrapper
+          import android.widget.Toast
+          import androidx.mediarouter.app.MediaRouteChooserDialog
+          import com.google.android.gms.cast.CastMediaControlIntent
+          import com.google.android.gms.cast.MediaInfo
+          import com.google.android.gms.cast.MediaLoadRequestData
+          import com.google.android.gms.cast.MediaMetadata
+          import com.google.android.gms.cast.framework.CastContext
+          import com.google.android.gms.cast.framework.CastOptions
+          import com.google.android.gms.cast.framework.CastSession
+          import com.google.android.gms.cast.framework.OptionsProvider
+          import com.google.android.gms.cast.framework.SessionManagerListener
+          import com.google.android.gms.cast.framework.SessionProvider
+
+          class CenimaCastOptionsProvider : OptionsProvider {
+              override fun getCastOptions(context: Context): CastOptions =
+                  CastOptions.Builder()
+                      .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
+                      .build()
+
+              override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null
+          }
+
+          internal object CenimaCast {
+              private var listener: SessionManagerListener<CastSession>? = null
+
+              fun start(activity: Activity, url: String, title: String, positionMs: Long, hasHeaders: Boolean, onStarted: () -> Unit) {
+                  fun toast(text: String) = Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
+                  if (!url.startsWith("http") || url.contains("127.0.0.1") || url.contains("localhost")) {
+                      toast("This source cannot be cast. Try another source.")
+                      return
+                  }
+                  val cast = runCatching { CastContext.getSharedInstance(activity.applicationContext) }.getOrNull()
+                  if (cast == null) {
+                      toast("Cast is not available on this device")
+                      return
+                  }
+                  if (hasHeaders) toast("This source may not play on TV")
+
+                  fun load(session: CastSession) {
+                      val client = session.remoteMediaClient ?: return
+                      val path = url.substringBefore('?').lowercase()
+                      val type = when {
+                          path.endsWith(".m3u8") -> "application/x-mpegURL"
+                          path.endsWith(".mpd") -> "application/dash+xml"
+                          path.endsWith(".webm") -> "video/webm"
+                          else -> "video/mp4"
+                      }
+                      val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE)
+                      metadata.putString(MediaMetadata.KEY_TITLE, title)
+                      val media = MediaInfo.Builder(url)
+                          .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+                          .setContentType(type)
+                          .setMetadata(metadata)
+                          .build()
+                      val request = MediaLoadRequestData.Builder()
+                          .setMediaInfo(media)
+                          .setCurrentTime(positionMs)
+                          .setAutoplay(true)
+                          .build()
+                      client.load(request).setResultCallback { result ->
+                          if (result.status.isSuccess) onStarted() else toast("TV could not play this video")
+                      }
+                  }
+
+                  val manager = cast.sessionManager
+                  listener?.let { manager.removeSessionManagerListener(it, CastSession::class.java) }
+                  val current = manager.currentCastSession
+                  if (current != null && current.isConnected) {
+                      load(current)
+                      return
+                  }
+                  val next = object : SessionManagerListener<CastSession> {
+                      override fun onSessionStarted(session: CastSession, sessionId: String) {
+                          manager.removeSessionManagerListener(this, CastSession::class.java)
+                          load(session)
+                      }
+                      override fun onSessionStartFailed(session: CastSession, error: Int) {
+                          manager.removeSessionManagerListener(this, CastSession::class.java)
+                          toast("Could not connect to TV")
+                      }
+                      override fun onSessionStarting(session: CastSession) {}
+                      override fun onSessionEnding(session: CastSession) {}
+                      override fun onSessionEnded(session: CastSession, error: Int) {}
+                      override fun onSessionResuming(session: CastSession, sessionId: String) {}
+                      override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {}
+                      override fun onSessionResumeFailed(session: CastSession, error: Int) {}
+                      override fun onSessionSuspended(session: CastSession, reason: Int) {}
+                  }
+                  listener = next
+                  manager.addSessionManagerListener(next, CastSession::class.java)
+                  val themed = ContextThemeWrapper(activity, androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
+                  val dialog = MediaRouteChooserDialog(themed)
+                  dialog.routeSelector = cast.mergedSelector ?: return
+                  dialog.show()
+              }
+          }
+          """)
+
+          activity = Path(droid + "MainActivity.kt")
+          import re
+          s, n = re.subn(
+              r"(override fun onCreate\(savedInstanceState: Bundle\?\) \{\n)",
+              r"\1        com.nuvio.app.features.player.CastBridge.cast = { url, title, position, hasHeaders, onStarted ->\n            CenimaCast.start(this, url, title, position, hasHeaders, onStarted)\n        }\n",
+              activity.read_text(), count=1)
+          assert n == 1
+          activity.write_text(s)
+
+          controls = common + "PlayerControls.kt"
+          edit(controls,
+               "                    if (onOpenInExternalPlayer != null) {\n",
+               """                    if (CastBridge.cast != null && onCastClick != null) {
+                                  PlayerHeaderIconButton(
+                                      icon = Icons.Rounded.Cast,
+                                      contentDescription = "Cast",
+                                      buttonSize = metrics.headerIconSize + 16.dp,
+                                      iconSize = metrics.headerIconSize,
+                                      onClick = onCastClick,
+                                  )
+                              }
+                              if (onOpenInExternalPlayer != null) {
+          """)
+          s = Path(controls).read_text()
+          s = s.replace("import androidx.compose.material.icons.Icons\n", "import androidx.compose.material.icons.Icons\nimport androidx.compose.material.icons.rounded.Cast\n", 1)
+          # pass onCastClick alongside the external player callback
+          import re
+          s = re.sub(r"\n( +)(onOpenInExternalPlayer: \(\(\) -> Unit\)\?)( = null)?,", lambda m: f"\n{m[1]}{m[2]}{m[3] or ''},\n{m[1]}onCastClick: (() -> Unit)?{m[3] or ''},", s)
+          s = re.sub(r"\n( +)onOpenInExternalPlayer = onOpenInExternalPlayer,", lambda m: f"\n{m[1]}onOpenInExternalPlayer = onOpenInExternalPlayer,\n{m[1]}onCastClick = onCastClick,", s)
+          Path(controls).write_text(s)
+
+          # bottom action row (new layout) and fold layout
+          for name in ("PlayerControlActions.kt", "FoldControls.kt"):
+              s = Path(common + name).read_text()
+              s, a = re.subn(r"\n( +)(onOpenInExternalPlayer: \(\(\) -> Unit\)\?),", lambda m: f"\n{m[1]}{m[2]},\n{m[1]}onCastClick: (() -> Unit)?,", s)
+              s, b = re.subn(r"\n( +)onOpenInExternalPlayer = onOpenInExternalPlayer,", lambda m: f"\n{m[1]}onOpenInExternalPlayer = onOpenInExternalPlayer,\n{m[1]}onCastClick = onCastClick,", s)
+              assert a and b, name
+              Path(common + name).write_text(s)
+          edit(common + "PlayerControlActions.kt",
+               "        onOpenInExternalPlayer?.let {\n",
+               """        onCastClick?.let { PlayerControlAction("Cast", it, icon = Icons.Rounded.Cast) },
+                  onOpenInExternalPlayer?.let {
+          """)
+          edit(common + "PlayerControlActions.kt",
+               "import androidx.compose.material.icons.Icons\n",
+               "import androidx.compose.material.icons.Icons\nimport androidx.compose.material.icons.rounded.Cast\n")
+
+          edit(common + "PlayerScreenRuntimeUi.kt",
+               "            onOpenInExternalPlayer = args.onOpenInExternalPlayer\n",
+               """            onCastClick = if (activeStream?.behaviorHints?.clearKeys != null) null else {
+                          {
+                              CastBridge.cast?.invoke(activeSourceUrl, title, playbackSnapshot.positionMs, activeSourceHeaders.isNotEmpty()) {
+                                  shouldPlay = false
+                                  playerController?.pause()
+                              }
+                          }
+                      },
+                      onOpenInExternalPlayer = args.onOpenInExternalPlayer
+          """)
+
+          edit("composeApp/build.gradle.kts",
+               "                implementation(libs.androidx.media3.exoplayer.hls)\n",
+               "                implementation(libs.androidx.media3.exoplayer.hls)\n                implementation(\"com.google.android.gms:play-services-cast-framework:22.1.0\")\n                implementation(\"androidx.mediarouter:mediarouter:1.7.0\")\n")
+
+          edit("androidApp/src/main/AndroidManifest.xml",
+               'android:name="io.sentry.auto-init"\n            android:value="false" />\n',
+               'android:name="io.sentry.auto-init"\n            android:value="false" />\n        <meta-data\n            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"\n            android:value="com.nuvio.app.CenimaCastOptionsProvider" />\n')
+          PY
+
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
